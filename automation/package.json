@@ -1,0 +1,14 @@
+{
+  "name": "innvida-reporte-diario",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Automatización de Snapshot Diario Ejecutivo (Sanaré + Nomad) por correo a las 7:00 AM",
+  "scripts": {
+    "dry-run": "node send-daily-report.mjs --dry-run",
+    "send": "node send-daily-report.mjs"
+  },
+  "dependencies": {
+    "nodemailer": "^6.9.16",
+    "playwright": "^1.49.1"
+  }
+}
