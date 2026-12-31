@@ -40,13 +40,11 @@ function toISODateLocal(d) {
   return `${y}-${m}-${day}`;
 }
 
-function getDefaultYesterday() {
+function getDefaultTargetDate() {
   if (params.get("date") && /^\d{4}-\d{2}-\d{2}$/.test(params.get("date"))) {
     return params.get("date");
   }
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  return toISODateLocal(d);
+  return toISODateLocal(new Date());
 }
 
 function getPrevDay(isoDate) {
@@ -215,174 +213,184 @@ function isNomadClosed(r) {
   return s.includes("CERRADA") || s.includes("ACEPTADA") || s.includes("COMPLETO");
 }
 
+function getLast7Days(targetDate) {
+  const [y, m, d] = targetDate.split("-").map(Number);
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const dt = new Date(y, m - 1, d - i);
+    days.push(toISODateLocal(dt));
+  }
+  return days;
+}
+
+function renderGaugeSvg(pct, color) {
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  const r = 19;
+  const c = 2 * Math.PI * r;
+  const dash = ((clamped / 100) * c).toFixed(1);
+  return `
+    <svg width="48" height="48" viewBox="0 0 48 48" style="flex-shrink:0;">
+      <circle cx="24" cy="24" r="${r}" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="5" />
+      <circle class="gauge-progress" cx="24" cy="24" r="${r}" fill="none" stroke="${color}" stroke-width="5"
+        stroke-dasharray="${dash} ${c.toFixed(1)}" stroke-linecap="round" transform="rotate(-90 24 24)" />
+      <text x="24" y="27" text-anchor="middle" fill="#f8fafc" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">${Math.round(clamped)}%</text>
+    </svg>
+  `;
+}
+
+function renderSparklineSvg(series, color) {
+  const max = Math.max(...series.map(s => s.val), 1);
+  const w = 136;
+  const h = 42;
+  const barW = 12;
+  const gap = 8;
+  const bars = series.map((s, i) => {
+    const barH = Math.max(3, Math.round((s.val / max) * (h - 10)));
+    const x = i * (barW + gap) + 2;
+    const y = h - barH - 2;
+    const op = i === series.length - 1 ? "1" : "0.45";
+    const delay = (i * 0.06).toFixed(2);
+    return `<rect class="spark-bar" style="animation-delay:${delay}s" x="${x}" y="${y}" width="${barW}" height="${barH}" rx="2" fill="${color}" opacity="${op}" />`;
+  }).join("");
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block; width:100%; max-width:${w}px;">${bars}</svg>`;
+}
+
+function buildUnitSnapshot({ rowsTarget, rowsPrev, rowsMonth, allRowsFor7d, getDateFn, getAmtFn, getKamFn, getSedeFn, getMedFn, sedesBase, targetDate }) {
+  const totalDia = rowsTarget.reduce((s, r) => s + getAmtFn(r), 0);
+  const totalPrev = rowsPrev.reduce((s, r) => s + getAmtFn(r), 0);
+  const totalMes = rowsMonth.reduce((s, r) => s + getAmtFn(r), 0);
+
+  const kamMap = new Map();
+  CONFIG.kams.filter(k => k.activo).forEach(k => {
+    kamMap.set(k.nombre, { nombre: k.nombre, ubicacion: k.ubicacion, ayer: 0, antier: 0 });
+  });
+
+  const addKam = (rawKam, amt, isTarget) => {
+    const kObj = resolveKam(rawKam);
+    if (!kObj) return;
+    const entry = kamMap.get(kObj.nombre);
+    if (isTarget) entry.ayer += amt;
+    else entry.antier += amt;
+  };
+
+  rowsTarget.forEach(r => addKam(getKamFn(r), getAmtFn(r), true));
+  rowsPrev.forEach(r => addKam(getKamFn(r), getAmtFn(r), false));
+  const kamRanking = Array.from(kamMap.values()).sort((a, b) => b.ayer - a.ayer);
+
+  const sedeMap = new Map();
+  sedesBase.forEach(s => sedeMap.set(s, 0));
+  rowsTarget.forEach(r => {
+    const s = getSedeFn(r) || "Sin sede";
+    sedeMap.set(s, (sedeMap.get(s) || 0) + getAmtFn(r));
+  });
+  const sedes = Array.from(sedeMap.entries()).map(([nombre, monto]) => ({ nombre, monto })).sort((a, b) => b.monto - a.monto);
+
+  const medMap = new Map();
+  rowsTarget.forEach(r => {
+    const m = (getMedFn(r) || "").trim();
+    if (!m) return;
+    medMap.set(m, (medMap.get(m) || 0) + getAmtFn(r));
+  });
+  const topMedicos = Array.from(medMap.entries()).map(([medico, monto]) => ({ medico, monto })).sort((a, b) => b.monto - a.monto).slice(0, 4);
+
+  const days7 = getLast7Days(targetDate);
+  const series7d = days7.map(d => ({
+    day: d,
+    val: allRowsFor7d.filter(r => getDateFn(r) === d).reduce((s, r) => s + getAmtFn(r), 0)
+  }));
+
+  return {
+    totalDia,
+    totalPrev,
+    countDia: rowsTarget.length,
+    totalMes,
+    countMes: rowsMonth.length,
+    kamRanking,
+    sedes,
+    topMedicos,
+    series7d
+  };
+}
+
 function buildDailyMetrics(targetDate) {
   const prevDate = getPrevDay(targetDate);
   const monthPrefix = targetDate.slice(0, 7);
 
-  // 1. Sanaré (Supabase)
-  const saiTarget = rawData.sai.filter(r =>
+  // 1. Sanaré (Supabase SAI)
+  const saiValid = rawData.sai.filter(r =>
     ["SANARE", "LMP"].includes(normalizeText(r.marca)) &&
-    (r.fecha_infusion || "").slice(0, 10) === targetDate &&
     parseMoney(r.monto_del_servicio) > 0
   );
-  const saiPrev = rawData.sai.filter(r =>
-    ["SANARE", "LMP"].includes(normalizeText(r.marca)) &&
-    (r.fecha_infusion || "").slice(0, 10) === prevDate &&
-    parseMoney(r.monto_del_servicio) > 0
-  );
-  const saiMonth = rawData.sai.filter(r =>
-    ["SANARE", "LMP"].includes(normalizeText(r.marca)) &&
-    (r.fecha_infusion || "").slice(0, 7) === monthPrefix &&
-    parseMoney(r.monto_del_servicio) > 0
-  );
+  const sanare = buildUnitSnapshot({
+    rowsTarget: saiValid.filter(r => (r.fecha_infusion || "").slice(0, 10) === targetDate),
+    rowsPrev: saiValid.filter(r => (r.fecha_infusion || "").slice(0, 10) === prevDate),
+    rowsMonth: saiValid.filter(r => (r.fecha_infusion || "").slice(0, 7) === monthPrefix),
+    allRowsFor7d: saiValid,
+    getDateFn: r => (r.fecha_infusion || "").slice(0, 10),
+    getAmtFn: r => parseMoney(r.monto_del_servicio),
+    getKamFn: r => r.kam,
+    getSedeFn: r => r.sede || "Sin sede",
+    getMedFn: r => r.medicos,
+    sedesBase: CONFIG.sedes,
+    targetDate
+  });
 
   // 2. Nomad (Firestore: cotizador-nomad + prixz-nomad)
-  const allNomad = [...rawData.nomad, ...rawData.prixzNomad];
-  const nomadTarget = allNomad.filter(r => isNomadClosed(r) && getNomadDate(r) === targetDate);
-  const nomadPrev = allNomad.filter(r => isNomadClosed(r) && getNomadDate(r) === prevDate);
-  const nomadMonth = allNomad.filter(r => isNomadClosed(r) && getNomadDate(r).startsWith(monthPrefix));
-
-  const totalSanare = saiTarget.reduce((s, r) => s + parseMoney(r.monto_del_servicio), 0);
-  const totalSanarePrev = saiPrev.reduce((s, r) => s + parseMoney(r.monto_del_servicio), 0);
-  const totalNomad = nomadTarget.reduce((s, r) => s + getNomadAmount(r), 0);
-  const totalNomadPrev = nomadPrev.reduce((s, r) => s + getNomadAmount(r), 0);
-  const totalMesNomad = nomadMonth.reduce((s, r) => s + getNomadAmount(r), 0);
-
-  const totalDia = totalSanare + totalNomad;
-  const totalPrev = totalSanarePrev + totalNomadPrev;
-  const totalMesSanare = saiMonth.reduce((s, r) => s + parseMoney(r.monto_del_servicio), 0);
-
-  // 3. KAM Ranking
-  const kamMap = new Map();
-  CONFIG.kams.filter(k => k.activo).forEach(k => {
-    kamMap.set(k.nombre, {
-      nombre: k.nombre,
-      ubicacion: k.ubicacion,
-      ayer: 0,
-      antier: 0,
-      sanareAyer: 0,
-      nomadAyer: 0
-    });
+  const allNomadClosed = [...rawData.nomad, ...rawData.prixzNomad].filter(isNomadClosed);
+  const nomadAllInMonth = [...rawData.nomad, ...rawData.prixzNomad].filter(r => getNomadDate(r).startsWith(monthPrefix));
+  const nomad = buildUnitSnapshot({
+    rowsTarget: allNomadClosed.filter(r => getNomadDate(r) === targetDate),
+    rowsPrev: allNomadClosed.filter(r => getNomadDate(r) === prevDate),
+    rowsMonth: allNomadClosed.filter(r => getNomadDate(r).startsWith(monthPrefix)),
+    allRowsFor7d: allNomadClosed,
+    getDateFn: getNomadDate,
+    getAmtFn: getNomadAmount,
+    getKamFn: r => r.kam || r.KAM,
+    getSedeFn: r => r.sede || r.ciudad || "Nomad / Nacional",
+    getMedFn: r => r.medico || r.MEDICO,
+    sedesBase: ["CDMX", "Toluca", "Morelia", "Nomad / Nacional"],
+    targetDate
   });
+  nomad.totalCotizacionesMes = nomadAllInMonth.length;
 
-  const addKamSale = (rawKam, amount, unit, isTarget) => {
-    const kObj = resolveKam(rawKam);
-    if (!kObj) return;
-    const entry = kamMap.get(kObj.nombre);
-    if (isTarget) {
-      entry.ayer += amount;
-      if (unit === "sanare") entry.sanareAyer += amount;
-      else entry.nomadAyer += amount;
-    } else {
-      entry.antier += amount;
-    }
-  };
-
-  saiTarget.forEach(r => addKamSale(r.kam, parseMoney(r.monto_del_servicio), "sanare", true));
-  saiPrev.forEach(r => addKamSale(r.kam, parseMoney(r.monto_del_servicio), "sanare", false));
-  nomadTarget.forEach(r => addKamSale(r.kam || r.KAM, getNomadAmount(r), "nomad", true));
-  nomadPrev.forEach(r => addKamSale(r.kam || r.KAM, getNomadAmount(r), "nomad", false));
-
-  const kamRanking = Array.from(kamMap.values()).sort((a, b) => b.ayer - a.ayer);
-
-  // 4. Sedes (Sanaré + Nomad)
-  const sedeMap = new Map();
-  CONFIG.sedes.forEach(s => sedeMap.set(s, 0));
-  saiTarget.forEach(r => {
-    const s = r.sede || "Sin sede";
-    sedeMap.set(s, (sedeMap.get(s) || 0) + parseMoney(r.monto_del_servicio));
-  });
-  nomadTarget.forEach(r => {
-    const s = r.sede || "Nomad / Nacional";
-    sedeMap.set(s, (sedeMap.get(s) || 0) + getNomadAmount(r));
-  });
-  const sedes = Array.from(sedeMap.entries())
-    .map(([nombre, monto]) => ({ nombre, monto }))
-    .sort((a, b) => b.monto - a.monto);
-
-  // 5. Médicos destacados del día
-  const medMap = new Map();
-  saiTarget.forEach(r => {
-    const m = (r.medicos || "").trim();
-    if (!m) return;
-    const key = `${m}__Sanaré`;
-    const cur = medMap.get(key) || { medico: m, unidad: "Sanaré", monto: 0 };
-    cur.monto += parseMoney(r.monto_del_servicio);
-    medMap.set(key, cur);
-  });
-  nomadTarget.forEach(r => {
-    const m = (r.medico || r.MEDICO || "").trim();
-    if (!m) return;
-    const key = `${m}__Nomad`;
-    const cur = medMap.get(key) || { medico: m, unidad: "Nomad", monto: 0 };
-    cur.monto += getNomadAmount(r);
-    medMap.set(key, cur);
-  });
-  const topMedicos = Array.from(medMap.values()).sort((a, b) => b.monto - a.monto).slice(0, 5);
+  const totalDia = sanare.totalDia + nomad.totalDia;
+  const totalPrev = sanare.totalPrev + nomad.totalPrev;
 
   return {
     targetDate,
     prevDate,
     totalDia,
     totalPrev,
-    totalSanare,
-    saiCount: saiTarget.length,
-    totalNomad,
-    nomadCount: nomadTarget.length,
-    totalMesNomad,
-    nomadMonthCount: nomadMonth.length,
-    totalMesSanare,
-    kamRanking,
-    sedes,
-    topMedicos
+    sanare,
+    nomad
   };
 }
 
-function buildDeterministicAI(metrics) {
-  const estancados = metrics.kamRanking.filter(k => k.ayer === 0).map(k => `${k.nombre} (${k.ubicacion})`);
-  const lider = metrics.kamRanking[0];
-  const topMed = metrics.topMedicos[0];
-  const sedeLider = metrics.sedes[0];
-  const delta = metrics.totalDia - metrics.totalPrev;
-  const deltaPct = metrics.totalPrev > 0 ? ((delta / metrics.totalPrev) * 100).toFixed(1) : null;
+function buildUnitDeterministicAI(unitName, u, targetDate) {
+  const estancados = u.kamRanking.filter(k => k.ayer === 0).map(k => k.nombre);
+  const lider = u.kamRanking[0];
+  const topMed = u.topMedicos[0];
+  const sedeLider = u.sedes[0];
+  const delta = u.totalDia - u.totalPrev;
 
-  const hitoTxt = metrics.totalDia > 0
-    ? `Facturación combinada de ${fmtMXN.format(metrics.totalDia)} (${delta >= 0 ? "+" : ""}${fmtMXN.format(delta)}${deltaPct !== null ? ` / ${deltaPct}%` : ""} vs día previo). Sede líder: ${sedeLider ? sedeLider.nombre : "N/A"} (${fmtMXN.format(sedeLider?.monto || 0)}).`
-    : `Sin facturación registrada en la fecha de corte (${metrics.targetDate}).`;
-
-  const estancadosTxt = estancados.length
-    ? `Sin cierres ayer: ${estancados.join(", ")}. Requieren revisión de pipeline hoy a primera hora.`
-    : `Todos los KAMs activos registraron movimiento en el corte.`;
-
-  const destacadoTxt = [
-    lider && lider.ayer > 0 ? `Top KAM: ${lider.nombre} (${lider.ubicacion}) con ${fmtMXN.format(lider.ayer)}.` : "Sin KAM líder con venta positiva.",
-    topMed ? `Médico destacado: ${topMed.medico} (${topMed.unidad}) con ${fmtMXN.format(topMed.monto)}.` : ""
-  ].filter(Boolean).join(" ");
-
-  const ideas = [
-    estancados.length ? `1. Hacer check-in 9:00 AM con ${estancados[0]} para destrabar cotizaciones pendientes.` : "1. Mantener ritmo de cierres en sedes activas.",
-    "2. Revisar cotizaciones de contado (pago de bolsillo) abiertas de los últimos 7 días antes de que se pierdan por precio.",
-    sedeLider && sedeLider.monto > 0 ? `3. Replicar la mezcla de esquemas de ${sedeLider.nombre} en sedes con menor tracción.` : "3. Confirmar registro oportuno de infusiones del día en SAI y Nomad."
-  ];
-
-  return { hitoTxt, estancadosTxt, destacadoTxt, ideas };
+  if (u.totalDia === 0) {
+    return `Sin cierres registrados en ${unitName} para el corte ${targetDate}. KAMs en $0 (${estancados.length}): revisar seguimiento de cotizaciones pendientes y confirmar captura oportuna.`;
+  }
+  const topTxt = lider && lider.ayer > 0 ? `Líder: ${lider.nombre} (${lider.ubicacion}) con ${fmtMXN.format(lider.ayer)}.` : "";
+  const medTxt = topMed ? `Top médico: ${topMed.medico} (${fmtMXN.format(topMed.monto)}).` : "";
+  const estTxt = estancados.length ? `Sin venta ayer: ${estancados.slice(0, 3).join(", ")}${estancados.length > 3 ? ` (+${estancados.length - 3})` : ""}.` : "Todos los KAMs cerraron venta.";
+  return `Corte ${fmtMXN.format(u.totalDia)} (${delta >= 0 ? "+" : ""}${fmtMXN.format(delta)} vs previo) · Sede líder: ${sedeLider?.nombre || "N/A"}. ${topTxt} ${medTxt} ${estTxt}`;
 }
 
-async function generateGeminiAI(metrics) {
+async function generateDualGeminiAI(m) {
   const apiKey = localStorage.getItem("GEMINI_API_KEY");
   if (!apiKey) return null;
 
-  const prompt = `Eres el analista comercial ejecutivo de INNVIDA (Sanaré + Nomad).
-Analiza estos datos del corte ${metrics.targetDate} vs ${metrics.prevDate} y responde SOLO en JSON válido con llaves: "hitoTxt", "estancadosTxt", "destacadoTxt", "ideas" (array de 3 strings cortos y accionables).
-Datos: ${JSON.stringify({
-    totalDia: metrics.totalDia,
-    totalPrev: metrics.totalPrev,
-    sanare: metrics.totalSanare,
-    nomad: metrics.totalNomad,
-    kams: metrics.kamRanking,
-    sedes: metrics.sedes.slice(0, 6),
-    topMedicos: metrics.topMedicos
-  })}`;
+  const prompt = `Eres el Director Comercial de INNVIDA. Analiza por separado Sanaré y Nomad para el corte ${m.targetDate} vs ${m.prevDate}.
+Devuelve SOLO JSON válido con:
+- "sanareTxt": diagnóstico directo de 2 oraciones sobre Sanaré (quién lideró, qué KAM está estancado y 1 acción).
+- "nomadTxt": diagnóstico directo de 2 oraciones sobre Nomad (cierres, qué KAM está estancado y 1 acción).
+Datos: ${JSON.stringify({ sanare: m.sanare, nomad: m.nomad })}`;
 
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
@@ -397,72 +405,47 @@ Datos: ${JSON.stringify({
     const txt = json?.candidates?.[0]?.content?.parts?.[0]?.text;
     return txt ? JSON.parse(txt) : null;
   } catch (e) {
-    console.warn("Gemini fallback:", e);
     return null;
   }
 }
 
 function renderSemaforo(ayer, antier) {
-  if (ayer === 0 && antier === 0) {
-    return `<span class="semaforo sem-zero">● $0</span>`;
-  }
-  if (ayer > antier) {
-    return `<span class="semaforo sem-up">▲ Subió</span>`;
-  }
-  if (ayer < antier) {
-    return `<span class="semaforo sem-down">▼ Bajó</span>`;
-  }
+  if (ayer === 0 && antier === 0) return `<span class="semaforo sem-zero">● $0</span>`;
+  if (ayer > antier) return `<span class="semaforo sem-up">▲ Subió</span>`;
+  if (ayer < antier) return `<span class="semaforo sem-down">▼ Bajó</span>`;
   return `<span class="semaforo sem-flat">— Igual</span>`;
 }
 
-async function renderSnapshot(targetDate) {
-  const m = buildDailyMetrics(targetDate);
+function renderDeltaText(dia, prev, prevDate) {
+  const diff = dia - prev;
+  const cls = diff > 0 ? "sem-up" : (diff < 0 ? "sem-down" : "sem-flat");
+  const arrow = diff > 0 ? "▲" : (diff < 0 ? "▼" : "—");
+  return `<span class="semaforo ${cls}">${arrow} ${diff >= 0 ? "+" : ""}${fmtMXN.format(diff)}</span> <span style="margin-left:4px;">vs ${prevDate}</span>`;
+}
 
-  document.getElementById("lblFechaAyer").textContent = m.targetDate;
-  document.getElementById("lblFechaAntier").textContent = m.prevDate;
-
-  // KPIs
-  document.getElementById("kpiTotalDia").textContent = fmtMXN.format(m.totalDia);
-  const diff = m.totalDia - m.totalPrev;
-  const diffClass = diff > 0 ? "sem-up" : (diff < 0 ? "sem-down" : "sem-flat");
-  const diffArrow = diff > 0 ? "▲" : (diff < 0 ? "▼" : "—");
-  document.getElementById("kpiTotalDelta").innerHTML =
-    `<span class="semaforo ${diffClass}">${diffArrow} ${diff >= 0 ? "+" : ""}${fmtMXN.format(diff)}</span> vs ${m.prevDate}`;
-
-  document.getElementById("kpiSanareDia").textContent = fmtMXN.format(m.totalSanare);
-  document.getElementById("kpiSanareSub").textContent = `${m.saiCount} infusión(es) facturada(s)`;
-
-  document.getElementById("kpiNomadDia").textContent = fmtMXN.format(m.totalNomad);
-  document.getElementById("kpiNomadSub").textContent = `${m.nomadCount} hoy · Mes: ${fmtMXN.format(m.totalMesNomad)} (${m.nomadMonthCount})`;
-
-  document.getElementById("kpiMesTotal").textContent = fmtMXN.format(m.totalMesSanare);
-  const pctMeta = CONFIG.metaMensualSanare ? ((m.totalMesSanare / CONFIG.metaMensualSanare) * 100).toFixed(1) : 0;
-  document.getElementById("kpiMesMeta").textContent = `${pctMeta}% de meta (${fmtMXN.format(CONFIG.metaMensualSanare)})`;
-
-  // Ranking KAMs
-  document.getElementById("tbodyKams").innerHTML = m.kamRanking.map((k, idx) => {
+function renderUnitTables(u, tbodyKamId, listSedeId, tbodyMedId, accentColor) {
+  document.getElementById(tbodyKamId).innerHTML = u.kamRanking.map((k, idx) => {
     const rankCls = k.ayer === 0 ? "rank-zero" : (idx < 3 ? `rank-${idx + 1}` : "");
     return `
       <tr>
         <td><span class="rank-badge ${rankCls}">${idx + 1}</span></td>
         <td>
-          <div style="font-weight:700; color:#0f172a;">${k.nombre}</div>
+          <div style="font-weight:700; color:#f8fafc;">${k.nombre}</div>
           <div class="kam-loc">(${k.ubicacion})</div>
         </td>
-        <td class="num" style="color:${k.ayer > 0 ? '#16a34a' : '#dc2626'};">${fmtMXN.format(k.ayer)}</td>
+        <td class="num" style="color:${k.ayer > 0 ? accentColor : '#f87171'};">${fmtMXN.format(k.ayer)}</td>
         <td class="num" style="color:var(--muted);">${fmtMXN.format(k.antier)}</td>
         <td style="text-align:right;">${renderSemaforo(k.ayer, k.antier)}</td>
       </tr>
     `;
   }).join("");
 
-  // Sedes
-  const maxSede = Math.max(...m.sedes.map(s => s.monto), 1);
-  document.getElementById("listSedes").innerHTML = m.sedes.map(s => `
+  const maxSede = Math.max(...u.sedes.map(s => s.monto), 1);
+  document.getElementById(listSedeId).innerHTML = u.sedes.slice(0, 6).map(s => `
     <div class="sede-row">
       <div class="sede-head">
-        <span style="font-weight:600; color:#0f172a;">${s.nombre}</span>
-        <span style="font-weight:700; color:${s.monto > 0 ? '#0f172a' : 'var(--muted)'};">${fmtMXN.format(s.monto)}</span>
+        <span style="color:#e2e8f0; font-weight:600;">${s.nombre}</span>
+        <span class="mono" style="font-weight:700; color:${s.monto > 0 ? '#f8fafc' : 'var(--muted)'};">${fmtMXN.format(s.monto)}</span>
       </div>
       <div class="sede-bar-bg">
         <div class="sede-bar-fill" style="width:${Math.round((s.monto / maxSede) * 100)}%;"></div>
@@ -470,61 +453,93 @@ async function renderSnapshot(targetDate) {
     </div>
   `).join("");
 
-  // Médicos
-  document.getElementById("tbodyMedicos").innerHTML = m.topMedicos.length
-    ? m.topMedicos.map(med => `
+  document.getElementById(tbodyMedId).innerHTML = u.topMedicos.length
+    ? u.topMedicos.map(med => `
         <tr>
-          <td style="font-weight:600;">${med.medico}</td>
-          <td><span class="tag ${med.unidad === "Sanaré" ? "tag-sanare" : "tag-nomad"}">${med.unidad}</span></td>
-          <td class="num" style="color:var(--green);">${fmtMXN.format(med.monto)}</td>
+          <td style="font-weight:600; color:#e2e8f0;">${med.medico}</td>
+          <td class="num" style="color:${accentColor};">${fmtMXN.format(med.monto)}</td>
         </tr>
       `).join("")
-    : `<tr><td colspan="3" style="text-align:center;color:var(--muted);padding:12px;">Sin médicos facturados en esta fecha</td></tr>`;
+    : `<tr><td colspan="2" style="text-align:center;color:var(--muted);padding:8px;">Sin médicos en este corte</td></tr>`;
+}
 
-  // AI Insights (injected by automation > Gemini browser key > deterministic fallback)
-  let ai = window.__INJECTED_AI__ || await generateGeminiAI(m);
-  const badgeEl = document.getElementById("aiBadge");
-  if (ai) {
-    badgeEl.textContent = window.__INJECTED_AI__ ? "Gemini IA (Auto)" : "Gemini IA";
-  } else {
-    ai = buildDeterministicAI(m);
-    badgeEl.textContent = "Reglas Inteligentes";
+function animateCurrency(el, targetVal) {
+  if (!el) return;
+  if (document.body.classList.contains("snapshot-mode") || targetVal === 0) {
+    el.textContent = fmtMXN.format(targetVal);
+    return;
   }
+  const duration = 650;
+  const start = performance.now();
+  function tick(now) {
+    const p = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - p, 3);
+    el.textContent = fmtMXN.format(Math.round(targetVal * eased));
+    if (p < 1) requestAnimationFrame(tick);
+    else el.textContent = fmtMXN.format(targetVal);
+  }
+  requestAnimationFrame(tick);
+}
 
-  document.getElementById("aiInsightsContainer").innerHTML = `
-    <div class="ai-section">
-      <div class="ai-section-title" style="color:var(--green);">📈 Hito &amp; Pulso General</div>
-      <div>${ai.hitoTxt}</div>
-    </div>
-    <div class="ai-section">
-      <div class="ai-section-title" style="color:var(--red);">🚨 KAMs Estancados / Sin Movimiento</div>
-      <div>${ai.estancadosTxt}</div>
-    </div>
-    <div class="ai-section">
-      <div class="ai-section-title" style="color:var(--blue);">⭐ Destacados del Día</div>
-      <div>${ai.destacadoTxt}</div>
-    </div>
-    <div class="ai-section">
-      <div class="ai-section-title" style="color:var(--amber);">💡 3 Acciones para Hoy</div>
-      <div>${(ai.ideas || []).map(i => `<div style="margin-bottom:3px;">${i}</div>`).join("")}</div>
-    </div>
-  `;
+async function renderSnapshot(targetDate) {
+  const m = buildDailyMetrics(targetDate);
+
+  document.getElementById("lblFechaAyer").textContent = m.targetDate;
+  document.getElementById("lblFechaAntier").textContent = m.prevDate;
+  animateCurrency(document.getElementById("kpiTotalDia"), m.totalDia);
+  const diffTot = m.totalDia - m.totalPrev;
+  const diffArrow = diffTot > 0 ? "▲" : (diffTot < 0 ? "▼" : "—");
+  document.getElementById("kpiTotalDelta").textContent = `(${diffArrow} ${diffTot >= 0 ? "+" : ""}${fmtMXN.format(diffTot)})`;
+
+  // PANEL SANARÉ
+  const s = m.sanare;
+  document.getElementById("sanareTagCount").textContent = `${s.countDia} infusión(es) hoy`;
+  animateCurrency(document.getElementById("kpiSanareDia"), s.totalDia);
+  document.getElementById("kpiSanareDelta").innerHTML = renderDeltaText(s.totalDia, s.totalPrev, m.prevDate);
+  const pctSanare = CONFIG.metaMensualSanare ? (s.totalMes / CONFIG.metaMensualSanare) * 100 : 0;
+  document.getElementById("sanareGaugeSvg").innerHTML = renderGaugeSvg(pctSanare, "#2dd4bf");
+  animateCurrency(document.getElementById("kpiMesTotal"), s.totalMes);
+  document.getElementById("kpiMesMeta").textContent = `Meta ${fmtMXN.format(CONFIG.metaMensualSanare)}`;
+  document.getElementById("sanareSparkline").innerHTML = renderSparklineSvg(s.series7d, "#2dd4bf");
+  renderUnitTables(s, "tbodyKamsSanare", "listSedesSanare", "tbodyMedicosSanare", "#34d399");
+
+  // PANEL NOMAD
+  const n = m.nomad;
+  document.getElementById("nomadTagCount").textContent = `${n.countDia} cerrada(s) hoy`;
+  animateCurrency(document.getElementById("kpiNomadDia"), n.totalDia);
+  document.getElementById("kpiNomadDelta").innerHTML = renderDeltaText(n.totalDia, n.totalPrev, m.prevDate);
+  const pctNomadCierre = n.totalCotizacionesMes ? (n.countMes / n.totalCotizacionesMes) * 100 : 0;
+  document.getElementById("nomadGaugeSvg").innerHTML = renderGaugeSvg(pctNomadCierre, "#a78bfa");
+  animateCurrency(document.getElementById("kpiNomadMes"), n.totalMes);
+  document.getElementById("kpiNomadMesSub").textContent = `${n.countMes} cerrada(s) mes`;
+  document.getElementById("nomadSparkline").innerHTML = renderSparklineSvg(n.series7d, "#a78bfa");
+  renderUnitTables(n, "tbodyKamsNomad", "listSedesNomad", "tbodyMedicosNomad", "#a78bfa");
+
+  // IA POR UNIDAD
+  const aiDual = await generateDualGeminiAI(m);
+  const sanareTxt = aiDual?.sanareTxt || buildUnitDeterministicAI("Sanaré", s, targetDate);
+  const nomadTxt = aiDual?.nomadTxt || buildUnitDeterministicAI("Nomad", n, targetDate);
+
+  document.getElementById("aiSanareBox").innerHTML = `<strong style="color:var(--teal);">🤖 IA SANARÉ:</strong> ${sanareTxt}`;
+  document.getElementById("aiNomadBox").innerHTML = `<strong style="color:var(--purple);">🤖 IA NOMAD:</strong> ${nomadTxt}`;
 
   window.__SNAPSHOT_SUMMARY__ = {
     targetDate: m.targetDate,
     prevDate: m.prevDate,
     totalDia: m.totalDia,
     totalPrev: m.totalPrev,
-    totalSanare: m.totalSanare,
-    saiCount: m.saiCount,
-    totalNomad: m.totalNomad,
-    nomadCount: m.nomadCount,
-    totalMesSanare: m.totalMesSanare,
-    totalMesNomad: m.totalMesNomad,
-    kamRanking: m.kamRanking,
-    sedes: m.sedes,
-    topMedicos: m.topMedicos,
-    ai
+    totalSanare: s.totalDia,
+    saiCount: s.countDia,
+    totalNomad: n.totalDia,
+    nomadCount: n.countDia,
+    totalMesSanare: s.totalMes,
+    totalMesNomad: n.totalMes,
+    kamRanking: s.kamRanking,
+    nomadKamRanking: n.kamRanking,
+    sedes: s.sedes,
+    topMedicos: s.topMedicos,
+    sanareTxt,
+    nomadTxt
   };
 }
 
@@ -793,7 +808,7 @@ async function renderContado() {
     `;
   }).join("") || `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">Sin cotizaciones de contado con esos filtros</td></tr>`;
 
-  const fechaCorte = document.getElementById("inputFechaCorte")?.value || getDefaultYesterday();
+  const fechaCorte = document.getElementById("inputFechaCorte")?.value || getDefaultTargetDate();
   await renderSnapContadoResumen(allContado.filter(r => r.isCotizacion), fechaCorte);
 }
 
@@ -848,7 +863,7 @@ async function renderSnapContadoResumen(allCots, targetDate) {
   const iaBox = document.getElementById("snapContadoIaBox");
   if (!cont) return;
 
-  const monthPrefix = (targetDate || getDefaultYesterday()).slice(0, 7);
+  const monthPrefix = (targetDate || getDefaultTargetDate()).slice(0, 7);
   const cots = allCots.filter(r => (r.fecha || "").startsWith(monthPrefix));
   const periodoLabel = `Mes ${monthPrefix}`;
 
@@ -867,24 +882,25 @@ async function renderSnapContadoResumen(allCots, targetDate) {
   }
 
   const box = (lbl, val, sub, color) => `
-    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px;">
-      <div style="font-size:10.5px; font-weight:700; text-transform:uppercase; color:var(--muted);">${lbl}</div>
-      <div style="font-size:18px; font-weight:800; color:${color}; margin:4px 0 2px;">${val}</div>
-      <div style="font-size:11px; color:var(--muted);">${sub}</div>
+    <div class="contado-mini">
+      <div class="tele-lbl">${lbl}</div>
+      <div class="mono" style="font-size:17px; font-weight:800; color:${color}; margin:4px 0 2px;">${val}</div>
+      <div style="font-size:10.5px; color:var(--muted);">${sub}</div>
     </div>
   `;
 
+  const boxLabel = cots.length ? `Cotizado (${monthPrefix})` : `Cotizado (${monthPrefix})`;
   cont.innerHTML = [
-    box(`Cotizado (${monthPrefix})`, fmtMXN.format(sum(cots)), `${cots.length} cotizaciones`, "#0f172a"),
-    box("Cerradas / Ganadas", fmtMXN.format(sum(cerradas)), `${cerradas.length} (${pctCierre}% cierre)`, "#16a34a"),
-    box("Abiertas / Seguimiento", fmtMXN.format(sum(abiertas)), `${abiertas.length} por cerrar`, "#d97706"),
-    box("Perdidas / Canceladas", fmtMXN.format(sum(perdidas)), `${perdidas.length} perdidas`, "#dc2626"),
-    box("Sin Motivo en CRM", `${sinMotivo.length}`, `${fmtMXN.format(sum(sinMotivo))} sin dictamen`, "#dc2626")
+    box(boxLabel, fmtMXN.format(sum(cots)), `${cots.length} cotizaciones`, "#f8fafc"),
+    box("Cerradas / Ganadas", fmtMXN.format(sum(cerradas)), `${cerradas.length} (${pctCierre}% cierre)`, "#34d399"),
+    box("Abiertas / Seguimiento", fmtMXN.format(sum(abiertas)), `${abiertas.length} por cerrar`, "#fbbf24"),
+    box("Perdidas / Canceladas", fmtMXN.format(sum(perdidas)), `${perdidas.length} perdidas`, "#f87171"),
+    box("Sin Motivo en CRM", `${sinMotivo.length}`, `${fmtMXN.format(sum(sinMotivo))} sin dictamen`, "#f87171")
   ].join("");
 
   if (iaBox) {
     if (cots.length === 0) {
-      iaBox.innerHTML = `<strong style="color:#b45309;">🤖 Diagnóstico IA — Contado (${periodoLabel}):</strong> No se tienen registros de cotizaciones de contado en ${monthPrefix}. No se aprecian razones de pérdida debido a que el equipo comercial no ha registrado cotizaciones ni observaciones en el CRM para este mes.`;
+      iaBox.innerHTML = `<strong style="color:var(--amber);">🤖 Diagnóstico IA — Contado (${periodoLabel}):</strong> No se tienen registros de cotizaciones de contado en ${monthPrefix}. No se aprecian razones de pérdida debido a que el equipo comercial no ha registrado cotizaciones ni observaciones en el CRM para este mes.`;
       return;
     }
 
@@ -915,7 +931,9 @@ async function renderSnapContadoResumen(allCots, targetDate) {
 
 async function renderAll() {
   const fechaInput = document.getElementById("inputFechaCorte");
-  if (!fechaInput.value) fechaInput.value = getDefaultYesterday();
+  if (!fechaInput.dataset.userChanged) {
+    fechaInput.value = getDefaultTargetDate();
+  }
   await renderSnapshot(fechaInput.value);
   await renderContado();
   window.__SNAPSHOT_READY__ = true;
@@ -933,6 +951,7 @@ document.querySelectorAll(".tab-btn").forEach(btn => {
 
 document.getElementById("inputFechaCorte").addEventListener("change", (e) => {
   if (e.target.value) {
+    e.target.dataset.userChanged = "1";
     renderSnapshot(e.target.value);
     renderContado();
   }
@@ -950,7 +969,7 @@ document.getElementById("btnDescargarPng").addEventListener("click", async () =>
     btn.disabled = true;
     showToast("Generando imagen PNG...");
     const canvas = await window.html2canvas(area, {
-      backgroundColor: "#f3f5f8",
+      backgroundColor: "#05090e",
       scale: 2,
       useCORS: true,
       allowTaint: true,
@@ -974,7 +993,7 @@ document.getElementById("btnDescargarPng").addEventListener("click", async () =>
 
 document.getElementById("btnEnviarCorreo").addEventListener("click", async () => {
   const btn = document.getElementById("btnEnviarCorreo");
-  const fecha = document.getElementById("inputFechaCorte").value || getDefaultYesterday();
+  const fecha = document.getElementById("inputFechaCorte").value || getDefaultTargetDate();
   if (!confirm(`¿Enviar ahora el correo ejecutivo con el Snapshot del corte ${fecha} a Dirección, Dr. Liy y equipo?`)) return;
 
   btn.disabled = true;

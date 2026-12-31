@@ -58,7 +58,6 @@
   "destinatarios": {
     "from": "soporte.sanare@sanaresalud.com",
     "to": [
-      { "nombre": "Dirección / Memo", "email": "guicord@innvida.es" },
       { "nombre": "Dr. Gustavo Liy", "email": "gustavo.liy@nomadgenetics.com" }
     ],
     "cc": [

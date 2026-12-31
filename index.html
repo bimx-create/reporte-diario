@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Snapshot Diario Ejecutivo — Sanaré & Nomad</title>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css" />
+  <title>INNVIDA Telemetry — Sanaré & Nomad</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=20261223" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
 </head>
@@ -13,184 +13,220 @@
 
   <header class="topbar">
     <div class="brand">
-      <span class="brand-badge">INNVIDA · DIRECCIÓN</span>
+      <span class="brand-badge">INNVIDA // TELEMETRY</span>
       <div>
-        <h1>Snapshot Diario Ejecutivo — Sanaré &amp; Nomad</h1>
-        <p id="headerSubtitle">Corte diario de facturación real, ranking por KAM y análisis IA</p>
+        <h1>Control Ejecutivo Diario — Sanaré &amp; Nomad</h1>
+        <p id="headerSubtitle">Panel dual de facturación real, ranking por KAM y diagnóstico IA</p>
       </div>
     </div>
 
     <div class="topbar-controls">
-      <label style="font-size:12px;color:var(--muted);" for="inputFechaCorte">Fecha corte:</label>
-      <input type="date" id="inputFechaCorte" class="ctrl-input" />
+      <label style="font-size:12px;color:var(--muted);" for="inputFechaCorte">Corte:</label>
+      <input type="date" id="inputFechaCorte" class="ctrl-input mono" autocomplete="off" />
       <button id="btnRecargar" class="ctrl-btn btn-secondary">🔄 Actualizar</button>
-      <button id="btnDescargarPng" class="ctrl-btn btn-primary">📸 Descargar Snapshot PNG</button>
-      <button id="btnEnviarCorreo" class="ctrl-btn btn-success" style="background:#7c3aed;">📧 Enviar Correo Ahora</button>
+      <button id="btnDescargarPng" class="ctrl-btn btn-primary">📸 Snapshot PNG</button>
+      <button id="btnEnviarCorreo" class="ctrl-btn btn-purple">📧 Enviar Correo</button>
       <button id="btnConfigIa" class="ctrl-btn btn-success">🤖 Config IA</button>
     </div>
   </header>
 
   <nav class="tabs-nav">
-    <button class="tab-btn active" data-tab="snapshot">📊 Snapshot Diario (1 Pantalla)</button>
+    <button class="tab-btn active" data-tab="snapshot">📡 Snapshot Dual (Sanaré | Nomad)</button>
     <button class="tab-btn" data-tab="contado">💵 Cotizaciones de Contado (1 a 1)</button>
   </nav>
 
   <main class="container">
-    <!-- TAB 1: SNAPSHOT EJECUTIVO -->
+    <!-- TAB 1: SNAPSHOT DUAL -->
     <section id="tab-snapshot" class="tab-view active">
       <div id="snapshotCaptureArea">
         <div class="snapshot-meta">
-          <div>
-            📅 Corte analizado: <strong id="lblFechaAyer">—</strong>
-            <span style="color:var(--muted); margin:0 8px;">vs.</span>
-            Día previo: <strong id="lblFechaAntier">—</strong>
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <span>📅 CORTE: <strong class="mono" id="lblFechaAyer">—</strong></span>
+            <span style="color:var(--muted);">VS</span>
+            <span>PREVIO: <strong class="mono" id="lblFechaAntier">—</strong></span>
           </div>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <span id="lblUnidades" style="color:var(--muted); font-size:12px;">Sanaré + Nomad</span>
-            <span id="statusSync" class="status-pill">Conectando fuentes...</span>
-          </div>
-        </div>
-
-        <!-- KPIs -->
-        <div class="kpi-grid">
-          <div class="kpi-card accent-total">
-            <div class="kpi-label">Venta Total del Día (Sanaré + Nomad)</div>
-            <div class="kpi-value" id="kpiTotalDia">$0</div>
-            <div class="kpi-sub" id="kpiTotalDelta">—</div>
-          </div>
-          <div class="kpi-card accent-sanare">
-            <div class="kpi-label">Sanaré · Facturación Real</div>
-            <div class="kpi-value" id="kpiSanareDia">$0</div>
-            <div class="kpi-sub" id="kpiSanareSub">0 registros</div>
-          </div>
-          <div class="kpi-card accent-nomad">
-            <div class="kpi-label">Nomad · Cerradas / Aceptadas</div>
-            <div class="kpi-value" id="kpiNomadDia">$0</div>
-            <div class="kpi-sub" id="kpiNomadSub">0 cotizaciones · Mes: $0</div>
-          </div>
-          <div class="kpi-card accent-mes">
-            <div class="kpi-label">Acumulado Mes Sanaré vs Meta</div>
-            <div class="kpi-value" id="kpiMesTotal">$0</div>
-            <div class="kpi-sub" id="kpiMesMeta">0% de meta</div>
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <span class="meta-total-pill">TOTAL DÍA: <span id="kpiTotalDia">$0</span> <span id="kpiTotalDelta" style="font-size:11px; margin-left:6px;"></span></span>
+            <span id="statusSync" class="status-pill">CONECTANDO...</span>
           </div>
         </div>
 
-        <!-- 3-COLUMN GRID -->
-        <div class="snapshot-grid">
-          <!-- COL 1: RANKING KAMs -->
-          <div class="card">
-            <h2 class="card-title">
-              <span>🏆 Ranking por KAM</span>
-              <span style="font-size:11px; color:var(--muted); font-weight:500;">Ayer vs Antier</span>
-            </h2>
-            <table class="compact-table">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>KAM (Ubicación)</th>
-                  <th class="num">Ayer</th>
-                  <th class="num">Antier</th>
-                  <th style="text-align:right;">Semáforo</th>
-                </tr>
-              </thead>
-              <tbody id="tbodyKams">
-                <tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px;">Cargando...</td></tr>
-              </tbody>
-            </table>
-          </div>
+        <!-- DOS PANELES INDEPENDIENTES -->
+        <div class="dual-panels">
+          <!-- PANEL IZQUIERDO: SANARÉ -->
+          <section class="unit-panel sanare">
+            <div class="unit-header">
+              <div class="unit-title" style="color:var(--teal);">
+                <span class="unit-dot" style="background:var(--teal); box-shadow:0 0 8px var(--teal);"></span>
+                SANARÉ · FACTURACIÓN REAL (SAI)
+              </div>
+              <span class="unit-tag" id="sanareTagCount">0 infusiones</span>
+            </div>
 
-          <!-- COL 2: SEDES + MEDICOS -->
-          <div style="display:flex; flex-direction:column; gap:14px;">
-            <div class="card">
-              <h2 class="card-title">
-                <span>📍 Venta por Sede (Sanaré + Nomad)</span>
-              </h2>
-              <div id="listSedes">
-                <div style="color:var(--muted);font-size:12px;">Cargando sedes...</div>
+            <div class="unit-telemetry">
+              <div class="tele-box">
+                <div class="tele-lbl">Venta del Día</div>
+                <div class="tele-val" id="kpiSanareDia">$0</div>
+                <div class="tele-sub" id="kpiSanareDelta">— vs día previo</div>
+              </div>
+              <div class="tele-box gauge-wrap">
+                <div id="sanareGaugeSvg"></div>
+                <div>
+                  <div class="tele-lbl">Mes vs Meta</div>
+                  <div class="tele-val" style="font-size:15px;" id="kpiMesTotal">$0</div>
+                  <div class="tele-sub" id="kpiMesMeta">Meta $4M</div>
+                </div>
+              </div>
+              <div class="tele-box">
+                <div class="tele-lbl" style="margin-bottom:4px;">Tendencia 7 Días</div>
+                <div id="sanareSparkline"></div>
               </div>
             </div>
 
-            <div class="card">
-              <h2 class="card-title">
-                <span>🩺 Médicos Destacados del Día</span>
-              </h2>
-              <table class="compact-table">
-                <thead>
-                  <tr>
-                    <th>Médico</th>
-                    <th>Unidad</th>
-                    <th class="num">Monto</th>
-                  </tr>
-                </thead>
-                <tbody id="tbodyMedicos">
-                  <tr><td colspan="3" style="text-align:center;color:var(--muted);padding:12px;">Sin datos</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
+            <div class="unit-subgrid">
+              <div class="sub-card">
+                <h3 class="sub-title"><span>🏆 Ranking KAM</span><span>Corte / Prev</span></h3>
+                <table class="compact-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>KAM (Sede)</th>
+                      <th class="num">Corte</th>
+                      <th class="num">Prev</th>
+                      <th style="text-align:right;">Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbodyKamsSanare"></tbody>
+                </table>
+              </div>
 
-          <!-- COL 3: ANALISIS IA -->
-          <div class="card ai-box">
-            <h2 class="card-title" style="color:var(--indigo);">
-              <span>🤖 Análisis Ejecutivo IA</span>
-              <span id="aiBadge" class="tag tag-nomad">Automático</span>
-            </h2>
-            <div id="aiInsightsContainer">
-              <div class="ai-section">
-                <div class="ai-section-title" style="color:var(--amber);">Analizando datos del día...</div>
-                <div>Procesando movimientos por KAM, sedes y facturación.</div>
+              <div style="display:flex; flex-direction:column; gap:10px;">
+                <div class="sub-card">
+                  <h3 class="sub-title"><span>📍 Venta por Sede</span></h3>
+                  <div id="listSedesSanare"></div>
+                </div>
+                <div class="sub-card">
+                  <h3 class="sub-title"><span>🩺 Top Médicos</span></h3>
+                  <table class="compact-table">
+                    <tbody id="tbodyMedicosSanare"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
-          </div>
+
+            <div class="ai-strip" id="aiSanareBox">
+              <strong style="color:var(--teal);">🤖 IA SANARÉ:</strong> Analizando...
+            </div>
+          </section>
+
+          <!-- PANEL DERECHO: NOMAD -->
+          <section class="unit-panel nomad">
+            <div class="unit-header">
+              <div class="unit-title" style="color:var(--purple);">
+                <span class="unit-dot" style="background:var(--purple); box-shadow:0 0 8px var(--purple);"></span>
+                NOMAD · GENÉTICA &amp; COTIZADOR
+              </div>
+              <span class="unit-tag" id="nomadTagCount">0 cerradas</span>
+            </div>
+
+            <div class="unit-telemetry">
+              <div class="tele-box">
+                <div class="tele-lbl">Cierre del Día</div>
+                <div class="tele-val" id="kpiNomadDia">$0</div>
+                <div class="tele-sub" id="kpiNomadDelta">— vs día previo</div>
+              </div>
+              <div class="tele-box gauge-wrap">
+                <div id="nomadGaugeSvg"></div>
+                <div>
+                  <div class="tele-lbl">Acumulado Mes</div>
+                  <div class="tele-val" style="font-size:15px;" id="kpiNomadMes">$0</div>
+                  <div class="tele-sub" id="kpiNomadMesSub">0 cerradas</div>
+                </div>
+              </div>
+              <div class="tele-box">
+                <div class="tele-lbl" style="margin-bottom:4px;">Tendencia 7 Días</div>
+                <div id="nomadSparkline"></div>
+              </div>
+            </div>
+
+            <div class="unit-subgrid">
+              <div class="sub-card">
+                <h3 class="sub-title"><span>🏆 Ranking KAM</span><span>Corte / Prev</span></h3>
+                <table class="compact-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>KAM (Sede)</th>
+                      <th class="num">Corte</th>
+                      <th class="num">Prev</th>
+                      <th style="text-align:right;">Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbodyKamsNomad"></tbody>
+                </table>
+              </div>
+
+              <div style="display:flex; flex-direction:column; gap:10px;">
+                <div class="sub-card">
+                  <h3 class="sub-title"><span>📍 Plazas / Sedes</span></h3>
+                  <div id="listSedesNomad"></div>
+                </div>
+                <div class="sub-card">
+                  <h3 class="sub-title"><span>🩺 Top Médicos</span></h3>
+                  <table class="compact-table">
+                    <tbody id="tbodyMedicosNomad"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div class="ai-strip" id="aiNomadBox">
+              <strong style="color:var(--purple);">🤖 IA NOMAD:</strong> Analizando...
+            </div>
+          </section>
         </div>
 
-        <!-- RESUMEN COTIZACIONES DE CONTADO EN EL SNAPSHOT -->
-        <div class="card" style="margin-top:14px; border-top:3px solid var(--amber);">
-          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-            <h2 class="card-title" style="margin:0; color:var(--amber);">
-              <span>💵 Pulso Mensual Cotizaciones de Contado (Pago de Bolsillo · CRM)</span>
-            </h2>
-            <span id="snapContadoBadge" style="font-size:11px; color:var(--muted);">Auditoría mensual en tiempo real</span>
+        <!-- RESUMEN MENSUAL COTIZACIONES DE CONTADO -->
+        <div class="contado-panel">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+            <span style="font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.5px; color:var(--amber);">
+              💵 Pulso Mensual Cotizaciones de Contado (Pago de Bolsillo · CRM)
+            </span>
+            <span id="snapContadoBadge" class="mono" style="font-size:11px; color:var(--muted);">Mes actual</span>
           </div>
-          <div id="snapContadoResumen" style="display:grid; grid-template-columns:repeat(5, 1fr); gap:10px;">
-            <div style="color:var(--muted); font-size:12px;">Cargando resumen de contado...</div>
-          </div>
-          <div id="snapContadoIaBox" style="margin-top:10px; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 12px; font-size:12px; color:#1e293b; line-height:1.45;">
-            <strong style="color:#b45309;">🤖 Diagnóstico IA — ¿Por qué no salieron las de contado este mes?:</strong> Analizando observaciones del CRM...
-          </div>
+          <div id="snapContadoResumen" class="contado-grid-5"></div>
+          <div id="snapContadoIaBox" class="contado-ia"></div>
         </div>
       </div>
     </section>
 
     <!-- TAB 2: COTIZACIONES DE CONTADO -->
     <section id="tab-contado" class="tab-view">
-      <div class="kpi-grid" id="contadoKpiGrid" style="margin-bottom:14px;">
-        <div class="kpi-card accent-sanare">
-          <div class="kpi-label">Total Cotizaciones Contado</div>
-          <div class="kpi-value" id="ckpiTotal">$0</div>
-          <div class="kpi-sub" id="ckpiTotalSub">0 cotizaciones</div>
+      <div class="kpi-grid">
+        <div class="tele-box" style="border-top:2px solid var(--teal);">
+          <div class="tele-lbl">Total Cotizaciones Contado</div>
+          <div class="tele-val" id="ckpiTotal">$0</div>
+          <div class="tele-sub" id="ckpiTotalSub">0 cotizaciones</div>
         </div>
-        <div class="kpi-card accent-total">
-          <div class="kpi-label">Cerradas / Ganadas</div>
-          <div class="kpi-value" id="ckpiCerradas">$0</div>
-          <div class="kpi-sub" id="ckpiCerradasSub">0% cierre</div>
+        <div class="tele-box" style="border-top:2px solid var(--green);">
+          <div class="tele-lbl">Cerradas / Ganadas</div>
+          <div class="tele-val" style="color:var(--green);" id="ckpiCerradas">$0</div>
+          <div class="tele-sub" id="ckpiCerradasSub">0% cierre</div>
         </div>
-        <div class="kpi-card accent-mes">
-          <div class="kpi-label">Abiertas / En Seguimiento</div>
-          <div class="kpi-value" id="ckpiAbiertas">$0</div>
-          <div class="kpi-sub" id="ckpiAbiertasSub">0 por cerrar</div>
+        <div class="tele-box" style="border-top:2px solid var(--amber);">
+          <div class="tele-lbl">Abiertas / En Seguimiento</div>
+          <div class="tele-val" style="color:var(--amber);" id="ckpiAbiertas">$0</div>
+          <div class="tele-sub" id="ckpiAbiertasSub">0 por cerrar</div>
         </div>
-        <div class="kpi-card" style="border-top:3px solid var(--red);">
-          <div class="kpi-label">Perdidas / Canceladas</div>
-          <div class="kpi-value" id="ckpiPerdidas">$0</div>
-          <div class="kpi-sub" id="ckpiPerdidasSub">0 perdidas</div>
+        <div class="tele-box" style="border-top:2px solid var(--red);">
+          <div class="tele-lbl">Perdidas / Canceladas</div>
+          <div class="tele-val" style="color:var(--red);" id="ckpiPerdidas">$0</div>
+          <div class="tele-sub" id="ckpiPerdidasSub">0 perdidas</div>
         </div>
       </div>
 
       <div class="card" style="margin-bottom:14px;">
-        <h2 class="card-title">
-          <span>🎯 Auditoría de Contado por KAM (Conversión y Motivos)</span>
-        </h2>
+        <h2 class="card-title"><span>🎯 Auditoría de Contado por KAM (Conversión y Motivos)</span></h2>
         <div style="overflow-x:auto;">
           <table class="compact-table">
             <thead>
@@ -211,12 +247,10 @@
       </div>
 
       <div class="card">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
           <div>
-            <h2 class="card-title" style="margin:0;">💵 Detalle 1 a 1 — Cotizaciones de Contado (Pago de Bolsillo)</h2>
-            <p style="margin:4px 0 0; font-size:12px; color:var(--muted);">
-              Auditoría directa de cotizaciones de contado: estatus real, competencia (ej. Alivia) y alertas por falta de motivo.
-            </p>
+            <h2 class="card-title" style="margin:0;">💵 Detalle 1 a 1 — Cotizaciones de Contado</h2>
+            <p style="margin:4px 0 0; font-size:11.5px; color:var(--muted);">Cruce directo con observaciones de CRM 2.0.</p>
           </div>
           <div id="contadoResumenBadges" style="display:flex; gap:8px; flex-wrap:wrap;"></div>
         </div>
@@ -258,9 +292,7 @@
                 <th>Motivo / Observación</th>
               </tr>
             </thead>
-            <tbody id="tbodyContado">
-              <tr><td colspan="9" style="text-align:center;color:var(--muted);padding:24px;">Cargando cotizaciones de contado...</td></tr>
-            </tbody>
+            <tbody id="tbodyContado"></tbody>
           </table>
         </div>
       </div>
@@ -269,7 +301,7 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="config.js"></script>
-  <script src="app.js"></script>
+  <script src="config.js?v=20261223"></script>
+  <script src="app.js?v=20261223"></script>
 </body>
 </html>

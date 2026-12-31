@@ -135,7 +135,7 @@ export async function runReport({ targetDate: forcedDate, dryRun = isDryRun } = 
   let contadoDiag = "";
   try {
     browser = await chromium.launch({ headless: true });
-    const context = await browser.newContext({ viewport: { width: 1380, height: 1020 }, deviceScaleFactor: 2 });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 1020 }, deviceScaleFactor: 2 });
 
     if (process.env.GEMINI_API_KEY) {
       await context.addInitScript((key) => {
